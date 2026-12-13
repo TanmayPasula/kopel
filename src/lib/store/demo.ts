@@ -22,7 +22,7 @@ const MIN = 60_000;
 function seed(): DemoState {
   const now = Date.now();
   const iso = (agoMin: number) => new Date(now - agoMin * MIN).toISOString();
-  const base = { geometryPath: null, error: null, overageCents: 0, free: false, progress: 0, minutes: null, costCents: null, finishedAt: null } as const;
+  const base = { geometryPath: null, geometryUnit: null, error: null, overageCents: 0, free: false, progress: 0, minutes: null, costCents: null, finishedAt: null } as const;
   const spa = Number(process.env.MOCK_SECONDS_PER_ANGLE ?? 8);
   const done = (r: Omit<Run, keyof typeof base | "startedAt" | "status"> & Partial<Run>, minutes: number): Run => {
     const c = charge(minutes, !!r.free);
@@ -95,7 +95,7 @@ export const demoStore: Store = {
     const now = new Date().toISOString();
     const run: Run = {
       id: "r" + Math.random().toString(36).slice(2, 6), name: input.name || "Untitled run", project: input.project, status: "running", angles, mesh: input.mesh,
-      speed: input.speed, altitude: input.altitude, geometryName: input.geometryName, geometryPath: input.geometryPath, seed: 8 + s.runs.length,
+      speed: input.speed, altitude: input.altitude, geometryName: input.geometryName, geometryPath: input.geometryPath, geometryUnit: input.geometryUnit, seed: 8 + s.runs.length,
       createdAt: now, startedAt: now, finishedAt: null, progress: 0, minutes: null, costCents: null, overageCents: 0, free: est.free, error: null,
     };
     await getRunner().submit(run);

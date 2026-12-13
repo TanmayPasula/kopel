@@ -12,6 +12,8 @@ export interface Run {
   altitude: number; // m
   geometryName: string;
   geometryPath: string | null;
+  /** Length unit for mesh files (STL, OBJ, PLY, 3MF); null for CAD files that carry their own. */
+  geometryUnit: "mm" | "cm" | "m" | "in" | null;
   seed: number;
   createdAt: string;
   startedAt: string | null;
@@ -60,4 +62,5 @@ export interface NewRunInput {
   mesh: Mesh;
   geometryName: string;
   geometryPath: string | null;
+  geometryUnit: "mm" | "cm" | "m" | "in" | null;
 }

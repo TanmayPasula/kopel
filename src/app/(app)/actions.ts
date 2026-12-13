@@ -2,6 +2,9 @@
 import { revalidatePath } from "next/cache";
 import { PACKS } from "@/lib/pricing";
 import { getStore } from "@/lib/store";
+import { geometryChecks } from "@/lib/geometry/checks";
+import { formatOf, UNIT_TO_M, type LengthUnit } from "@/lib/geometry/formats";
+import type { MeshReport } from "@/lib/geometry/mesh";
 import type { NewRunInput } from "@/lib/types";
 
 const MESHES = ["coarse", "standard", "fine"] as const;
@@ -19,7 +22,10 @@ export async function launchRun(input: NewRunInput): Promise<{ id: string } | { 
     mesh: MESHES.includes(input.mesh) ? input.mesh : "standard",
     geometryName: String(input.geometryName ?? "").slice(0, 200),
     geometryPath: input.geometryPath ? String(input.geometryPath).slice(0, 400) : null,
+    geometryUnit: input.geometryUnit && input.geometryUnit in UNIT_TO_M ? input.geometryUnit : null,
   };
+  const fmt = formatOf(clean.geometryName);
+  if (!fmt || fmt.kind === "native") return { error: "Upload STEP, IGES, BREP, STL, OBJ, PLY or 3MF." };
   if (!clean.geometryName) return { error: "Add a STEP file first." };
   if (!(clean.speed > 0 && clean.speed <= 120)) return { error: "Airspeed must be between 0 and 120 m/s." };
   if (!(clean.altitude >= 0 && clean.altitude <= 6000)) return { error: "Altitude must be between 0 and 6000 m." };
@@ -47,24 +53,15 @@ export async function buyCredits(credits: number): Promise<{ error?: string }> {
 }
 
 /**
- * Geometry check. Stub: returns fixed findings for any file. The real check
- * will read the STEP with OpenCASCADE in a short job and find units, open
- * edges, the symmetry plane and reference values.
+ * Geometry check. Mesh files arrive already measured in the browser; B-rep
+ * findings are placeholders until the OpenCASCADE check job exists. The real
+ * job will also do the conversion (STL/OBJ/PLY/3MF wrapped into a closed solid,
+ * IGES and BREP written out as STEP) before meshing.
  */
-export async function checkGeometry(fileName: string) {
-  await new Promise((r) => setTimeout(r, 300));
-  return {
-    file: String(fileName).slice(0, 200),
-    checks: [
-      { text: "Closed solid, 1 body, no open edges", note: "0.4 s" },
-      { text: "Units detected: millimetres", note: "STEP header" },
-      { text: "Symmetry plane at y = 0, half model", note: "saves 48% cells" },
-      { text: "Reference area 0.212 m², MAC 0.231 m, span 1.84 m", note: "from geometry" },
-      { text: "Propeller disc left out of the mesh", note: "check if intended", warn: true },
-    ],
-    refArea: 0.212,
-    mac: 0.231,
-  };
+export async function checkGeometry(fileName: string, report: MeshReport | null, unit: LengthUnit | null) {
+  const safe = report && typeof report.triangles === "number" ? report : null;
+  const u = unit && unit in UNIT_TO_M ? unit : null;
+  return geometryChecks(String(fileName).slice(0, 200), safe, u);
 }
 
 export async function signOut() {

@@ -3,14 +3,16 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState, useTransition } from "react";
 import { checkGeometry, launchRun } from "@/app/(app)/actions";
 import { angleList, CREDIT_CENTS, estimate, INCLUDED_MINUTES, MAX_ANGLES, MESH, money, OVERAGE_CENTS_PER_MINUTE } from "@/lib/pricing";
+import type { Check } from "@/lib/geometry/checks";
+import { ACCEPT, formatOf, type LengthUnit } from "@/lib/geometry/formats";
+import { analyseMesh, parseMesh, type MeshReport } from "@/lib/geometry/mesh";
 import { createClient } from "@/lib/supabase/client";
 import type { Mesh } from "@/lib/types";
 
 export interface Prefill {
   name: string; project: string; speed: number; altitude: number; mesh: Mesh;
-  alphaFrom: number; alphaTo: number; alphaStep: number; geometryName: string; geometryPath: string | null;
+  alphaFrom: number; alphaTo: number; alphaStep: number; geometryName: string; geometryPath: string | null; geometryUnit: LengthUnit | null;
 }
-type Check = { text: string; note: string; warn?: boolean };
 
 export function NewRunForm(p: { credits: number; freeUsed: number; projects: string[]; mode: "demo" | "supabase"; userId: string; prefill?: Prefill }) {
   const router = useRouter();
@@ -25,6 +27,9 @@ export function NewRunForm(p: { credits: number; freeUsed: number; projects: str
     p.prefill ? { name: p.prefill.geometryName, path: p.prefill.geometryPath } : null,
   );
   const [checks, setChecks] = useState<Check[]>([]);
+  const [report, setReport] = useState<MeshReport | null>(null);
+  const [unit, setUnit] = useState<LengthUnit | null>(p.prefill?.geometryUnit ?? null);
+  const kind = file ? formatOf(file.name)?.kind : undefined;
   const [shown, setShown] = useState(0);
   const [over, setOver] = useState(false);
   const [err, setErr] = useState("");
@@ -34,20 +39,38 @@ export function NewRunForm(p: { credits: number; freeUsed: number; projects: str
 
   const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setF({ ...f, [k]: e.target.value });
 
-  async function loadFile(name: string, blob?: File, path: string | null = null) {
+  async function loadFile(name: string, blob?: File) {
     setErr("");
     setChecks([]);
     setShown(0);
+    setReport(null);
+    const fmt = formatOf(name);
     try {
+      if (!fmt || fmt.kind === "native") {
+        const res = await checkGeometry(name, null, null);
+        setFile(null);
+        setErr(res.error ?? "Unsupported file.");
+        return;
+      }
+      // Mesh files are read here first, so a broken file is caught before upload.
+      let rep: MeshReport | null = null;
+      const ext = name.toLowerCase().split(".").pop()!;
+      if (blob && ["stl", "obj", "ply"].includes(ext)) {
+        setBusy("Reading mesh…");
+        rep = analyseMesh(parseMesh(ext, await blob.arrayBuffer()));
+      }
+      let path: string | null = null;
       if (blob && p.mode === "supabase") {
         setBusy("Uploading…");
-        path = `${p.userId}/${crypto.randomUUID()}.step`;
+        path = `${p.userId}/${crypto.randomUUID()}.${ext}`;
         const { error } = await createClient().storage.from("geometry").upload(path, blob, { contentType: "application/octet-stream" });
         if (error) throw error;
       }
       setBusy("Checking geometry…");
       setFile({ name, path });
-      const res = await checkGeometry(name);
+      setReport(rep);
+      const res = await checkGeometry(name, rep, null);
+      setUnit(res.unit);
       setChecks(res.checks);
     } catch (e) {
       setFile(null);
@@ -55,6 +78,13 @@ export function NewRunForm(p: { credits: number; freeUsed: number; projects: str
     } finally {
       setBusy("");
     }
+  }
+
+  async function changeUnit(u: LengthUnit) {
+    setUnit(u);
+    const res = await checkGeometry(file!.name, report, u);
+    setChecks(res.checks);
+    setShown(res.checks.length);
   }
 
   // Reveal check results one by one, as they would arrive from the check job.
@@ -65,10 +95,10 @@ export function NewRunForm(p: { credits: number; freeUsed: number; projects: str
   }, [shown, checks.length]);
 
   // "Run again" arrives with the geometry already known.
-  const prefillName = p.prefill?.geometryName;
+  const prefillName = p.prefill?.geometryName, prefillUnit = p.prefill?.geometryUnit ?? null;
   useEffect(() => {
-    if (prefillName) checkGeometry(prefillName).then((res) => setChecks(res.checks));
-  }, [prefillName]);
+    if (prefillName) checkGeometry(prefillName, null, prefillUnit).then((res) => setChecks(res.checks));
+  }, [prefillName, prefillUnit]);
 
   const angles = angleList(+f.a0, +f.a1, +f.da);
   const e = estimate(angles, f.mesh, p.freeUsed);
@@ -81,7 +111,7 @@ export function NewRunForm(p: { credits: number; freeUsed: number; projects: str
       setErr("");
       const res = await launchRun({
         name: f.name, project: f.project, speed: +f.speed, altitude: +f.altitude, alphaFrom: +f.a0, alphaTo: +f.a1, alphaStep: +f.da, mesh: f.mesh,
-        geometryName: file!.name, geometryPath: file!.path,
+        geometryName: file!.name, geometryPath: file!.path, geometryUnit: kind === "mesh" ? unit : null,
       });
       if ("error" in res) setErr(res.error);
       else router.push(`/runs/${res.id}`);
@@ -91,7 +121,7 @@ export function NewRunForm(p: { credits: number; freeUsed: number; projects: str
     <div className="nr">
       <div>
         <section className={`step ${ready ? "ok" : ""}`}>
-          <div className="h"><b>1</b><h3>Geometry</h3><p>{file ? file.name : "STEP or STP, up to 200 MB"}</p></div>
+          <div className="h"><b>1</b><h3>Geometry</h3><p>{file ? file.name : "CAD or mesh file, up to 500 MB"}</p></div>
           <div className="in">
             {file ? (
               <>
@@ -101,7 +131,17 @@ export function NewRunForm(p: { credits: number; freeUsed: number; projects: str
                     <div key={c.text} className={`${c.warn ? "wn" : ""} ${i < shown ? "sh" : ""}`}>{c.text}<small>{c.note}</small></div>
                   ))}
                 </div>
-                <div style={{ marginTop: 16 }}><button className="btn sm" onClick={() => { setFile(null); setChecks([]); }}>Use a different file</button></div>
+                <div style={{ marginTop: 16, display: "flex", flexWrap: "wrap", gap: 12, alignItems: "center" }}>
+                  {kind === "mesh" && unit && (
+                    <label className="f" style={{ flexDirection: "row", display: "flex", alignItems: "center", gap: 8 }}>
+                      File units
+                      <select value={unit} onChange={(ev) => void changeUnit(ev.target.value as LengthUnit)} style={{ width: "auto" }}>
+                        <option value="mm">millimetres</option><option value="cm">centimetres</option><option value="m">metres</option><option value="in">inches</option>
+                      </select>
+                    </label>
+                  )}
+                  <button className="btn sm" onClick={() => { setFile(null); setChecks([]); setReport(null); }}>Use a different file</button>
+                </div>
               </>
             ) : (
               <div
@@ -110,10 +150,10 @@ export function NewRunForm(p: { credits: number; freeUsed: number; projects: str
                 onDragLeave={() => setOver(false)}
                 onDrop={(ev) => { ev.preventDefault(); setOver(false); const fl = ev.dataTransfer.files[0]; if (fl) void loadFile(fl.name, fl); }}
               >
-                <p>{busy || "Drop a STEP file of your aircraft here"}</p>
-                <p>Closed solids in mm or m. We find the symmetry plane and reference values for you.</p>
+                <p>{busy || "Drop a 3D file of your aircraft here"}</p>
+                <p>STEP, IGES, BREP, STL, OBJ, PLY or 3MF. Mesh files are converted to a closed solid for you. From Fusion, SolidWorks or Onshape, export STEP.</p>
                 <div className="btns">
-                  <label className="btn sm">Choose file<input type="file" accept=".step,.stp" hidden onChange={(ev) => { const fl = ev.target.files?.[0]; if (fl) void loadFile(fl.name, fl); }} /></label>
+                  <label className="btn sm">Choose file<input type="file" accept={ACCEPT} hidden onChange={(ev) => { const fl = ev.target.files?.[0]; if (fl) void loadFile(fl.name, fl); }} /></label>
                   {p.mode === "demo" && <button className="btn sm" onClick={() => void loadFile("sparrow_v3.step")}>Use the sample: sparrow_v3.step</button>}
                 </div>
               </div>
