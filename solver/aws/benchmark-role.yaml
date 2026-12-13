@@ -116,6 +116,12 @@ Resources:
                 Resource: "*"
                 Condition:
                   StringEquals: { aws:ResourceTag/kopel: bench }
+              - Sid: SpotServiceRole
+                Effect: Allow
+                Action: iam:CreateServiceLinkedRole
+                Resource: "*"
+                Condition:
+                  StringEquals: { iam:AWSServiceName: spot.amazonaws.com }
               - Sid: PassInstanceRole
                 Effect: Allow
                 Action: iam:PassRole

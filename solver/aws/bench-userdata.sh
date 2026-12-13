@@ -14,8 +14,8 @@ trap 'echo failed > /root/out/STATUS; upload; shutdown -h now' ERR
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq mpich libglu1-mesa libxcursor1 libxft2 libxinerama1 libxrender1 python3-pip unzip awscli >/dev/null
-pip3 install -q --break-system-packages gmsh
+apt-get install -y -qq mpich libglu1-mesa libxcursor1 libxft2 libxinerama1 libxrender1 python3-pip unzip >/dev/null
+pip3 install -q --break-system-packages gmsh awscli
 curl -sLO https://github.com/su2code/SU2/releases/download/v8.5.0/SU2-v8.5.0-linux64-mpi.zip
 unzip -qo SU2-v8.5.0-linux64-mpi.zip && unzip -qo linux64-mpi.zip -d /opt/su2
 export PATH=/opt/su2/bin:$PATH
