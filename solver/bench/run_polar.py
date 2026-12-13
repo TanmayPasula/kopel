@@ -32,8 +32,9 @@ def main():
     a.add_argument("--first-iters", type=int, default=0, help="cap for the cold-started first angle (default: same)")
     a.add_argument("--cfl", type=float, default=2.0, help="starting CFL (x5 on warm starts)")
     a.add_argument("--cfl-max", type=float, default=100.0)
-    a.add_argument("--cauchy", type=float, default=1e-5)
+    a.add_argument("--cauchy", type=float, default=1e-4, help="stop when drag changes less than this (Cauchy, over 100 iterations)")
     a.add_argument("--out", default="results/run")
+    a.add_argument("--start-from", help="warm-start the first angle from this angle directory's restart.dat")
     a.add_argument("--mpirun", default="mpiexec.hydra -bind-to core")
     args = a.parse_args()
 
@@ -41,7 +42,7 @@ def main():
     tpl = (HERE / "polar_template.cfg").read_text()
     mesh = str(Path(args.mesh).resolve())
     rows, t_all = [], time.time()
-    prev = None
+    prev = Path(args.start_from) if args.start_from else None
     for i, al in enumerate(args.alphas):
         d = out / f"a{al:+05.1f}"; d.mkdir(exist_ok=True)
         if prev:

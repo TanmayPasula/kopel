@@ -12,9 +12,9 @@ LEVELS = {
     # nc/ns: points along each chordwise/spanwise edge of a four-sided wing panel,
     # bump: chordwise clustering at LE/TE; h_*/curv: isotropic sizing for other
     # faces (fraction of chord); layers/grow: prism layers from y+ = 1
-    "coarse":   dict(nc=60,  ns=40, bump=0.08, h_min=0.004, h_max=0.05,  curv=30, layers=24, grow=1.2,  ff=2.0),
-    "standard": dict(nc=100, ns=64, bump=0.08, h_min=0.003, h_max=0.035, curv=40, layers=28, grow=1.17, ff=1.5),
-    "fine":     dict(nc=150, ns=96, bump=0.08, h_min=0.002, h_max=0.022, curv=56, layers=34, grow=1.14, ff=1.0),
+    "coarse":   dict(nc=70,  ns=120, bump=0.25, h_min=0.004, h_max=0.05,  curv=30, layers=20, grow=1.25, ff=2.0),
+    "standard": dict(nc=100, ns=180, bump=0.2,  h_min=0.003, h_max=0.035, curv=40, layers=26, grow=1.18, ff=1.5),
+    "fine":     dict(nc=140, ns=260, bump=0.15, h_min=0.002, h_max=0.022, curv=56, layers=32, grow=1.14, ff=1.0),
 }
 
 
@@ -111,13 +111,15 @@ def volume_mesh(surf, out, chord, lv, h1, ff_chords=40):
 
     # size: fine near the body, growing to the far field
     f = gmsh.model.mesh.field
-    d = f.add("Distance"); f.setNumbers(d, "SurfacesList", top); f.setNumber(d, "Sampling", 40)
+    # distance from the wall's own mesh nodes (the extruded top surfaces carry no
+    # parametrization, so a Distance field on them silently returns far values)
+    d = f.add("Distance"); f.setNumbers(d, "SurfacesList", [t for _, t in walls])
     th = f.add("MathEval")
     hb = lv["h_max"] * chord
     f.setString(th, "F", f"{0.5 * hb}+0.12*F{d}")
     tf = f.add("Min"); f.setNumbers(tf, "FieldsList", [th]); f.setAsBackgroundMesh(tf)
     gmsh.option.setNumber("Mesh.MeshSizeMax", lv["ff"] * L / 4)
-    gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 0)
+    gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 1)  # tets near the body match the surface spacing
     gmsh.option.setNumber("Mesh.MeshSizeFromPoints", 0)
     gmsh.option.setNumber("Mesh.MeshOnlyEmpty", 1)  # keep the body surface mesh as built
     gmsh.option.setNumber("Mesh.Algorithm3D", 10)  # HXT, parallel
@@ -151,11 +153,15 @@ def main():
     a.add_argument("--chord", type=float, required=True, help="reference chord, m")
     a.add_argument("--speed", type=float, default=22.0)
     a.add_argument("--yplus", type=float, default=1.0)
+    a.add_argument("--nc", type=int); a.add_argument("--ns", type=int); a.add_argument("--bump", type=float)
     a.add_argument("--layers", type=int, help="override the number of prism layers")
     a.add_argument("--no-bl", action="store_true", help="no prism layers (Euler check)")
     a.add_argument("--threads", type=int, default=os.cpu_count())
     args = a.parse_args()
     lv = dict(LEVELS[args.level])
+    for k in ("nc", "ns", "bump"):
+        if getattr(args, k) is not None:
+            lv[k] = getattr(args, k)
     if args.layers is not None:
         lv["layers"] = args.layers
     if args.no_bl:
