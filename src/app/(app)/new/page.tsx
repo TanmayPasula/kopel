@@ -14,7 +14,7 @@ async function Form({ searchParams }: { searchParams: Promise<Record<string, str
   const prefill: Prefill | undefined = from && {
     name: from.name + " (again)", project: from.project, speed: from.speed, altitude: from.altitude, mesh: from.mesh,
     alphaFrom: from.angles[0], alphaTo: from.angles[from.angles.length - 1], alphaStep: from.angles.length > 1 ? +(from.angles[1] - from.angles[0]).toFixed(2) : 1,
-    geometryName: from.geometryName, geometryPath: from.geometryPath,
+    geometryName: from.geometryName, geometryPath: from.geometryPath, geometryUnit: from.geometryUnit,
   };
   return (
     <NewRunForm
@@ -35,7 +35,7 @@ export default function NewRunPage({ searchParams }: PageProps<"/new">) {
       <div className="top">
         <div>
           <h1>New run</h1>
-          <p className="sub">From a STEP file to a drag polar. The geometry check is free.</p>
+          <p className="sub">From a CAD or mesh file to a drag polar. The geometry check is free.</p>
         </div>
       </div>
       <Suspense fallback={<div className="box"><div className="empty">Loading…</div></div>}>

@@ -8,13 +8,13 @@ import type { Store } from "./types";
 
 type RunRow = {
   id: string; name: string; project: string; status: RunStatus; angles: number[]; mesh: Mesh; speed_ms: number; altitude_m: number;
-  geometry_name: string; geometry_path: string | null; seed: number; created_at: string; started_at: string | null; finished_at: string | null;
+  geometry_name: string; geometry_path: string | null; geometry_unit: Run["geometryUnit"]; seed: number; created_at: string; started_at: string | null; finished_at: string | null;
   progress: number; minutes: number | null; cost_cents: number | null; overage_cents: number; free: boolean; error: string | null;
 };
 
 const toRun = (r: RunRow): Run => ({
   id: r.id, name: r.name, project: r.project, status: r.status, angles: r.angles.map(Number), mesh: r.mesh, speed: Number(r.speed_ms), altitude: Number(r.altitude_m),
-  geometryName: r.geometry_name, geometryPath: r.geometry_path, seed: r.seed, createdAt: r.created_at, startedAt: r.started_at, finishedAt: r.finished_at,
+  geometryName: r.geometry_name, geometryPath: r.geometry_path, geometryUnit: r.geometry_unit, seed: r.seed, createdAt: r.created_at, startedAt: r.started_at, finishedAt: r.finished_at,
   progress: Number(r.progress), minutes: r.minutes, costCents: r.cost_cents, overageCents: r.overage_cents, free: r.free, error: r.error,
 });
 
@@ -51,7 +51,7 @@ async function apply(run: Run, userIdValue: string, u: RunUpdate, statusOverride
 
 const fromRun = (r: Run): RunRow => ({
   id: r.id, name: r.name, project: r.project, status: r.status, angles: r.angles, mesh: r.mesh, speed_ms: r.speed, altitude_m: r.altitude, geometry_name: r.geometryName,
-  geometry_path: r.geometryPath, seed: r.seed, created_at: r.createdAt, started_at: r.startedAt, finished_at: r.finishedAt, progress: r.progress, minutes: r.minutes,
+  geometry_path: r.geometryPath, geometry_unit: r.geometryUnit, seed: r.seed, created_at: r.createdAt, started_at: r.startedAt, finished_at: r.finishedAt, progress: r.progress, minutes: r.minutes,
   cost_cents: r.costCents, overage_cents: r.overageCents, free: r.free, error: r.error,
 });
 
@@ -107,7 +107,7 @@ export const supabaseStore: Store = {
     const now = new Date().toISOString();
     const { data, error } = await createAdminClient().from("runs").insert({
       user_id: uid, name: input.name || "Untitled run", project: input.project || "Default", status: "running", angles, mesh: input.mesh,
-      speed_ms: input.speed, altitude_m: input.altitude, geometry_name: input.geometryName, geometry_path: input.geometryPath,
+      speed_ms: input.speed, altitude_m: input.altitude, geometry_name: input.geometryName, geometry_path: input.geometryPath, geometry_unit: input.geometryUnit,
       seed: Math.floor(Math.random() * 1000), started_at: now, free: est.free,
     }).select("*").single();
     if (error) return { error: error.message };

@@ -31,7 +31,7 @@ export function RunsList({ runs, now }: { runs: Run[]; now: number }) {
         </select>
       </div>
       <div className="box">
-        {!runs.length && <div className="empty">No runs yet. Start one from a STEP file.</div>}
+        {!runs.length && <div className="empty">No runs yet. Start one from a CAD or mesh file.</div>}
         {!!runs.length && !shown.length && <div className="empty">No runs match. Clear the filters or start a new run.</div>}
         {shown.map((r) => (
           <div key={r.id} className="run" role="link" tabIndex={0} onClick={() => open(r.id)} onKeyDown={(e) => e.key === "Enter" && open(r.id)}>
