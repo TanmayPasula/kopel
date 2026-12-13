@@ -1,0 +1,63 @@
+# Runs the SU2 drag polar benchmark on one AWS spot instance and reports time.
+# Needs the stack in solver/aws/benchmark-role.yaml and three repo variables:
+# AWS_BENCH_ROLE_ARN, AWS_BENCH_BUCKET, AWS_BENCH_PROFILE (and AWS_REGION, default us-east-1).
+name: SU2 benchmark
+on:
+  workflow_dispatch:
+    inputs:
+      instance_type: { description: "Instance type", default: c7a.16xlarge, type: choice, options: [c7a.16xlarge, c6a.16xlarge] }
+      level: { description: "Mesh level", default: standard, type: choice, options: [coarse, standard, fine] }
+      alphas: { description: "Angles of attack", default: "-4 -2 0 2 4 6 8 10" }
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+      BUCKET: ${{ vars.AWS_BENCH_BUCKET }}
+      RUN: run-${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_BENCH_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-duration-seconds: 7200
+      - name: Launch spot instance
+        id: launch
+        run: |
+          TAR=$(tar cz -C solver/bench --exclude=__pycache__ --exclude=README.md . | base64 -w0)
+          { echo '#!/bin/bash'
+            echo "export BENCH_TAR='$TAR' BENCH_BUCKET='$BUCKET' BENCH_RUN='$RUN'"
+            echo "export BENCH_LEVEL='${{ inputs.level }}' BENCH_ALPHAS='${{ inputs.alphas }}'"
+            tail -n +2 solver/aws/bench-userdata.sh; } > ud.sh
+          AMI=$(aws ssm get-parameter --name /aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id --query Parameter.Value --output text)
+          ID=$(aws ec2 run-instances --image-id "$AMI" --instance-type "${{ inputs.instance_type }}" \
+            --instance-market-options 'MarketType=spot,SpotOptions={SpotInstanceType=one-time,InstanceInterruptionBehavior=terminate}' \
+            --instance-initiated-shutdown-behavior terminate \
+            --iam-instance-profile Name=${{ vars.AWS_BENCH_PROFILE }} \
+            --block-device-mappings 'DeviceName=/dev/sda1,Ebs={VolumeSize=40,VolumeType=gp3}' \
+            --tag-specifications 'ResourceType=instance,Tags=[{Key=kopel,Value=bench},{Key=Name,Value=kopel-bench}]' \
+            --user-data file://ud.sh --query 'Instances[0].InstanceId' --output text)
+          echo "id=$ID" >> "$GITHUB_OUTPUT"; echo "Launched $ID"
+      - name: Wait for results
+        run: |
+          for i in $(seq 1 160); do
+            if aws s3 cp "s3://$BUCKET/$RUN/STATUS" status.txt >/dev/null 2>&1; then cat status.txt; break; fi
+            sleep 30
+          done
+          aws s3 cp --recursive "s3://$BUCKET/$RUN/" results/ || true
+          echo "## SU2 benchmark (${{ inputs.instance_type }}, ${{ inputs.level }})" >> "$GITHUB_STEP_SUMMARY"
+          { echo '```'; cat results/stages.txt results/mesh.txt results/polar/polar.csv 2>/dev/null; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          grep -q ok results/STATUS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: su2-benchmark, path: results/ }
+      - name: Terminate instance
+        if: always() && steps.launch.outputs.id
+        run: aws ec2 terminate-instances --instance-ids ${{ steps.launch.outputs.id }} || true
