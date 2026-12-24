@@ -1,0 +1,23 @@
+FoamFile
+{
+    version 2.0;
+    format  ascii;
+    class   dictionary;
+    object  turbulenceProperties;
+}
+
+#include "<case>/system/kopel"
+
+simulationType RAS;
+RAS
+{
+    RASModel    kOmegaSST;
+    turbulence  on;
+    printCoeffs on;
+    kOmegaSSTCoeffs
+    {
+        decayControl yes;       // keep the incoming turbulence from fading before the body
+        kInf         $kInlet;
+        omegaInf     $omegaInlet;
+    }
+}

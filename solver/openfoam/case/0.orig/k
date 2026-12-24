@@ -1,0 +1,19 @@
+FoamFile
+{
+    version 2.0;
+    format  ascii;
+    class   volScalarField;
+    object  k;
+}
+
+#include "<case>/system/kopel"
+
+dimensions    [0 2 -2 0 0 0 0];
+internalField uniform $kInlet;
+
+boundaryField
+{
+    #includeEtc "caseDicts/setConstraintTypes"
+    farfield { type inletOutlet; inletValue uniform $kInlet; value uniform $kInlet; }
+    body     { type kqRWallFunction; value uniform $kInlet; }
+}
