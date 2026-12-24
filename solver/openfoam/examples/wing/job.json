@@ -1,0 +1,7 @@
+{
+  "geometry": { "file": "wing.stl", "units": "mm", "forward": "-x", "up": "z" },
+  "flow": { "velocity": 25, "altitude": 0 },
+  "alphas": [0, 4, 8],
+  "resolution": "draft",
+  "reference": { "area": 0.32, "chord": 0.2, "span": 1.6, "moment_center": [0.05, 0, 0] }
+}

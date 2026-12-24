@@ -1,0 +1,55 @@
+FoamFile
+{
+    version 2.0;
+    format  ascii;
+    class   dictionary;
+    object  controlDict;
+}
+
+#include "<case>/system/kopel"
+
+application       simpleFoam;
+startFrom         startTime;
+startTime         0;
+stopAt            $stopAt;          // the runner sets writeNow once converged
+endTime           $maxIterations;
+deltaT            1;
+writeControl      timeStep;
+writeInterval     $maxIterations;
+purgeWrite        1;
+writeFormat       binary;
+writePrecision    8;
+timeFormat        general;
+runTimeModifiable true;
+
+functions
+{
+    forceCoeffs
+    {
+        type            forceCoeffs;
+        libs            (forces);
+        writeControl    timeStep;
+        patches         (body);
+        rho             rhoInf;
+        rhoInf          $airDensity;
+        magUInf         $speed;
+        lRef            $refChord;
+        Aref            $refAreaModel;
+        dragDir         $dragDir;
+        liftDir         $liftDir;
+        CofR            $momentCenter;
+        pitchAxis       (0 1 0);        // nose-up positive
+        log             false;
+    }
+    forces
+    {
+        type            forces;
+        libs            (forces);
+        writeControl    timeStep;
+        patches         (body);
+        rho             rhoInf;
+        rhoInf          $airDensity;
+        CofR            $momentCenter;
+        log             false;
+    }
+}

@@ -1,0 +1,48 @@
+FoamFile
+{
+    version 2.0;
+    format  ascii;
+    class   dictionary;
+    object  viewerDict;
+}
+
+// Run once per finished angle:  simpleFoam -postProcess -dict system/viewerDict
+// Writes the small .vtp files that the browser viewer loads.
+#include "<case>/system/kopel"
+
+functions
+{
+    yPlus { type yPlus; libs (fieldFunctionObjects); writeControl writeTime; }
+    wallShearStress
+    {
+        type wallShearStress; libs (fieldFunctionObjects);
+        patches (body); writeControl writeTime;
+    }
+    Cp
+    {
+        type    pressure;
+        libs    (fieldFunctionObjects);
+        mode    staticCoeff;
+        result  Cp;
+        rho     rhoInf;
+        rhoInf  $airDensity;
+        pInf    0;
+        UInf    $freestream;
+        writeControl writeTime;
+    }
+    viewer
+    {
+        type            surfaces;
+        libs            (sampling);
+        writeControl    writeTime;
+        surfaceFormat   vtk;
+        formatOptions   { vtk { format binary; precision 6; } }
+        interpolationScheme cellPoint;
+        fields          (Cp U wallShearStress);
+        surfaces
+        {
+            body  { type patch; patches (body); interpolate true; }
+            #include "<case>/system/kopelSlices"
+        }
+    }
+}

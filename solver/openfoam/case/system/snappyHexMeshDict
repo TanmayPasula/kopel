@@ -1,0 +1,91 @@
+FoamFile
+{
+    version 2.0;
+    format  ascii;
+    class   dictionary;
+    object  snappyHexMeshDict;
+}
+
+#include "<case>/system/kopel"
+
+castellatedMesh true;
+snap            true;
+addLayers       true;
+
+geometry
+{
+    body.stl { type triSurfaceMesh; name body; }
+    wake     { type box; min $wakeMin; max $wakeMax; }
+}
+
+castellatedMeshControls
+{
+    maxLocalCells        20000000;
+    maxGlobalCells       $maxCells;
+    minRefinementCells   10;
+    maxLoadUnbalance     0.10;
+    nCellsBetweenLevels  4;
+    resolveFeatureAngle  20;
+
+    features ( { file "body.eMesh"; level $levelEdge; } );
+
+    refinementSurfaces
+    {
+        body
+        {
+            level ($levelSurface $levelCurvature);
+            patchInfo { type wall; }
+        }
+    }
+    refinementRegions
+    {
+        body { mode distance; levels $distanceLevels; }
+        wake { mode inside;   levels ((1e15 $levelWake)); }
+    }
+    locationInMesh $locationInMesh;
+    allowFreeStandingZoneFaces true;
+}
+
+snapControls
+{
+    nSmoothPatch 3;
+    tolerance    2.0;
+    nSolveIter   50;
+    nRelaxIter   5;
+    nFeatureSnapIter       10;
+    implicitFeatureSnap    false;
+    explicitFeatureSnap    true;
+    multiRegionFeatureSnap false;
+}
+
+addLayersControls
+{
+    relativeSizes       true;
+    layers { body { nSurfaceLayers $nLayers; } }
+    finalLayerThickness $lastLayer;
+    expansionRatio      $layerExpansion;
+    minThickness        0.05;
+    nGrow               0;
+    featureAngle        130;
+    slipFeatureAngle    30;
+    nRelaxIter          5;
+    nSmoothSurfaceNormals 1;
+    nSmoothNormals      3;
+    nSmoothThickness    10;
+    maxFaceThicknessRatio     0.9;
+    maxThicknessToMedialRatio 0.5;
+    minMedialAxisAngle  90;
+    nBufferCellsNoExtrude 0;
+    nLayerIter          50;
+    nRelaxedIter        20;
+}
+
+meshQualityControls
+{
+    #include "<case>/system/meshQualityDict"
+    relaxed { maxNonOrtho 75; }
+    nSmoothScale   4;
+    errorReduction 0.75;
+}
+
+mergeTolerance 1e-6;

@@ -1,0 +1,332 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Kopel OpenFOAM worker. An S3 bucket for jobs, a container registry, and an AWS Batch
+  queue that starts 64-core spot machines on demand and drops to zero when idle.
+
+Parameters:
+  AlertEmail:
+    Type: String
+    Description: Gets an email as spending nears the monthly budget.
+    AllowedPattern: "[^@\\s]+@[^@\\s]+"
+  MonthlyBudgetUsd:
+    Type: Number
+    Default: 50
+    MinValue: 1
+  MaxVcpus:
+    Type: Number
+    Default: 128
+    MinValue: 64
+    Description: Upper limit on cores running at once. 64 per job, so 128 is two jobs side by side.
+  GitHubRepo:
+    Type: String
+    Default: TanmayPasula/kopel
+    Description: The owner/name whose main branch may push new worker images. Case sensitive.
+  CreateOidcProvider:
+    Type: String
+    AllowedValues: ["true", "false"]
+    Default: "false"
+    Description: Set to true only if this AWS account has no GitHub OIDC provider yet (the benchmark stack creates one).
+  AppOrigin:
+    Type: String
+    Default: https://kopel.app
+    Description: Website allowed to upload models to and read results from the bucket.
+
+Conditions:
+  NewOidcProvider: !Equals [!Ref CreateOidcProvider, "true"]
+
+Resources:
+  # ---------------------------------------------------------------- storage
+  Jobs:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+      CorsConfiguration:
+        CorsRules:
+          - AllowedOrigins: [!Ref AppOrigin]
+            AllowedMethods: [GET, PUT]
+            AllowedHeaders: ["*"]
+            MaxAge: 3600
+      LifecycleConfiguration:
+        Rules:
+          - Id: drop-checkpoints
+            Status: Enabled
+            TagFilters: [{ Key: kopel, Value: checkpoint }]
+            ExpirationInDays: 3
+          - Id: drop-stale-uploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload: { DaysAfterInitiation: 2 }
+
+  Images:
+    Type: AWS::ECR::Repository
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      RepositoryName: kopel-openfoam
+      ImageScanningConfiguration: { ScanOnPush: true }
+      LifecyclePolicy:
+        LifecyclePolicyText: >-
+          {"rules":[{"rulePriority":1,"description":"Keep the last 5 images","selection":
+          {"tagStatus":"any","countType":"imageCountMoreThan","countNumber":5},"action":{"type":"expire"}}]}
+
+  # ---------------------------------------------------------------- network
+  # Outbound only: no inbound rules, and S3 traffic stays on the free gateway endpoint.
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.40.0.0/16
+      EnableDnsHostnames: true
+      Tags: [{ Key: Name, Value: kopel-openfoam }]
+  Internet:
+    Type: AWS::EC2::InternetGateway
+  InternetAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties: { VpcId: !Ref Vpc, InternetGatewayId: !Ref Internet }
+  Routes:
+    Type: AWS::EC2::RouteTable
+    Properties: { VpcId: !Ref Vpc }
+  DefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: InternetAttachment
+    Properties:
+      RouteTableId: !Ref Routes
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref Internet
+  SubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.40.0.0/20
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      MapPublicIpOnLaunch: true
+  SubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.40.16.0/20
+      AvailabilityZone: !Select [1, !GetAZs ""]
+      MapPublicIpOnLaunch: true
+  SubnetC:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.40.32.0/20
+      AvailabilityZone: !Select [2, !GetAZs ""]
+      MapPublicIpOnLaunch: true
+  RoutesA:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: { RouteTableId: !Ref Routes, SubnetId: !Ref SubnetA }
+  RoutesB:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: { RouteTableId: !Ref Routes, SubnetId: !Ref SubnetB }
+  RoutesC:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: { RouteTableId: !Ref Routes, SubnetId: !Ref SubnetC }
+  S3Endpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      ServiceName: !Sub com.amazonaws.${AWS::Region}.s3
+      VpcEndpointType: Gateway
+      RouteTableIds: [!Ref Routes]
+  WorkerFirewall:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Kopel workers. Outbound HTTPS only.
+      VpcId: !Ref Vpc
+      SecurityGroupEgress:
+        - { IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0 }
+
+  # ---------------------------------------------------------------- roles
+  InstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - { Effect: Allow, Principal: { Service: ec2.amazonaws.com }, Action: sts:AssumeRole }
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AmazonEC2ContainerServiceforEC2Role
+  InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties: { Roles: [!Ref InstanceRole] }
+
+  # What the solver container itself may do: read and write job folders, nothing else.
+  JobRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - { Effect: Allow, Principal: { Service: ecs-tasks.amazonaws.com }, Action: sts:AssumeRole }
+      Policies:
+        - PolicyName: job-folders
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:PutObjectTagging]
+                Resource: !Sub ${Jobs.Arn}/jobs/*
+              # Without list access S3 answers 403 instead of 404 for a missing checkpoint.
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt Jobs.Arn
+                Condition: { StringLike: { "s3:prefix": "jobs/*" } }
+
+  # What the website's server needs: create job folders, start and stop runs, read results.
+  AppPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      Description: Attach to whatever identity the Kopel web server uses.
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action: [s3:GetObject, s3:PutObject]
+            Resource: !Sub ${Jobs.Arn}/jobs/*
+          - Effect: Allow
+            Action: batch:SubmitJob
+            Resource:
+              - !Ref Queue
+              - !Sub arn:${AWS::Partition}:batch:${AWS::Region}:${AWS::AccountId}:job-definition/kopel-openfoam
+              - !Sub arn:${AWS::Partition}:batch:${AWS::Region}:${AWS::AccountId}:job-definition/kopel-openfoam:*
+          - Effect: Allow
+            Action: batch:TerminateJob
+            Resource: !Sub arn:${AWS::Partition}:batch:${AWS::Region}:${AWS::AccountId}:job/*
+          - Effect: Allow
+            Action: batch:DescribeJobs      # has no resource-level control
+            Resource: "*"
+
+  OidcProvider:
+    Type: AWS::IAM::OIDCProvider
+    Condition: NewOidcProvider
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList: [sts.amazonaws.com]
+  ImagePushRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action: sts:AssumeRoleWithWebIdentity
+            Principal:
+              Federated: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Sub repo:${GitHubRepo}:ref:refs/heads/main
+      Policies:
+        - PolicyName: push-image
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - { Effect: Allow, Action: ecr:GetAuthorizationToken, Resource: "*" }
+              - Effect: Allow
+                Action:
+                  - ecr:BatchCheckLayerAvailability
+                  - ecr:BatchGetImage
+                  - ecr:GetDownloadUrlForLayer
+                  - ecr:InitiateLayerUpload
+                  - ecr:UploadLayerPart
+                  - ecr:CompleteLayerUpload
+                  - ecr:PutImage
+                Resource: !GetAtt Images.Arn
+
+  # ---------------------------------------------------------------- compute
+  WorkerDisk:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        MetadataOptions: { HttpTokens: required, HttpPutResponseHopLimit: 1 }
+        BlockDeviceMappings:
+          - DeviceName: /dev/xvda
+            Ebs: { VolumeSize: 100, VolumeType: gp3, Throughput: 250, Encrypted: true, DeleteOnTermination: true }
+
+  Spot:
+    Type: AWS::Batch::ComputeEnvironment
+    Properties:
+      Type: MANAGED
+      State: ENABLED
+      ReplaceComputeEnvironment: false
+      ComputeResources:
+        Type: SPOT
+        AllocationStrategy: SPOT_PRICE_CAPACITY_OPTIMIZED
+        MinvCpus: 0
+        MaxvCpus: !Ref MaxVcpus
+        # AMD "a" generation 7: every vCPU is a whole core, which is what CFD needs.
+        InstanceTypes: [c7a.16xlarge, m7a.16xlarge, r7a.16xlarge]
+        Ec2Configuration: [{ ImageType: ECS_AL2023 }]
+        InstanceRole: !GetAtt InstanceProfile.Arn
+        SecurityGroupIds: [!Ref WorkerFirewall]
+        Subnets: [!Ref SubnetA, !Ref SubnetB, !Ref SubnetC]
+        LaunchTemplate: { LaunchTemplateId: !Ref WorkerDisk, Version: !GetAtt WorkerDisk.LatestVersionNumber }
+        Tags: { Name: kopel-openfoam }
+
+  Queue:
+    Type: AWS::Batch::JobQueue
+    Properties:
+      JobQueueName: kopel-openfoam
+      Priority: 1
+      ComputeEnvironmentOrder: [{ Order: 1, ComputeEnvironment: !Ref Spot }]
+
+  Logs:
+    Type: AWS::Logs::LogGroup
+    Properties: { LogGroupName: /kopel/openfoam, RetentionInDays: 30 }
+
+  Worker:
+    Type: AWS::Batch::JobDefinition
+    Properties:
+      JobDefinitionName: kopel-openfoam
+      Type: container
+      PlatformCapabilities: [EC2]
+      Parameters: { job: "set-by-the-web-app" }
+      Timeout: { AttemptDurationSeconds: 7200 }
+      # Only a reclaimed spot machine is worth retrying; a bad model fails the same way twice.
+      RetryStrategy:
+        Attempts: 4
+        EvaluateOnExit:
+          - { OnStatusReason: "Host EC2*", Action: RETRY }
+          - { OnReason: "*", Action: EXIT }
+      ContainerProperties:
+        Image: !Sub ${Images.RepositoryUri}:latest
+        Command: ["Ref::job"]
+        JobRoleArn: !GetAtt JobRole.Arn
+        ResourceRequirements:
+          - { Type: VCPU, Value: "64" }
+          - { Type: MEMORY, Value: "118000" }
+        LinuxParameters: { SharedMemorySize: 8192 }    # MPI ranks talk through /dev/shm
+        LogConfiguration:
+          LogDriver: awslogs
+          Options: { awslogs-group: !Ref Logs, awslogs-stream-prefix: run }
+
+  # ---------------------------------------------------------------- spending
+  Budget:
+    Type: AWS::Budgets::Budget
+    Properties:
+      Budget:
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit: { Amount: !Ref MonthlyBudgetUsd, Unit: USD }
+      NotificationsWithSubscribers:
+        - Notification: { NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 50 }
+          Subscribers: [{ SubscriptionType: EMAIL, Address: !Ref AlertEmail }]
+        - Notification: { NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 90 }
+          Subscribers: [{ SubscriptionType: EMAIL, Address: !Ref AlertEmail }]
+
+Outputs:
+  JobsBucket: { Value: !Ref Jobs }
+  JobQueue: { Value: !Ref Queue }
+  JobDefinition: { Value: kopel-openfoam }
+  ImageRepository: { Value: !GetAtt Images.RepositoryUri }
+  ImagePushRoleArn: { Value: !GetAtt ImagePushRole.Arn }
+  AppPolicyArn: { Value: !Ref AppPolicy }

@@ -1,0 +1,43 @@
+name: OpenFOAM worker
+
+on:
+  push:
+    branches: [main]
+    paths: ["solver/openfoam/**", ".github/workflows/openfoam-worker.yml"]
+  pull_request:
+    paths: ["solver/openfoam/**", ".github/workflows/openfoam-worker.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install numpy pytest boto3 "moto[s3]"
+      - run: python -m pytest -q solver/openfoam/tests
+
+  image:
+    needs: test
+    if: github.ref == 'refs/heads/main' && vars.AWS_OPENFOAM_PUSH_ROLE_ARN != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_OPENFOAM_PUSH_ROLE_ARN }}
+          aws-region: us-east-1
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+      - name: Build and push
+        env:
+          IMAGE: ${{ steps.ecr.outputs.registry }}/kopel-openfoam
+        run: |
+          docker build -t "$IMAGE:${{ github.sha }}" -t "$IMAGE:latest" solver/openfoam
+          docker push "$IMAGE:${{ github.sha }}"
+          docker push "$IMAGE:latest"
